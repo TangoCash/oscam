@@ -279,20 +279,16 @@ void cc_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_t bu
 
 			for(j = 0; j < filter_count; j++)
 			{
-				uint16_t caid = 0, value = 0;
-				CAIDVALUETAB_DATA d;
-				memset(&d, 0, sizeof(d));
-
-				caid = b2i(2, buf + i);
-				if(caid == 0xFFFF) caid = -1;
+				uint16_t caid = b2i(2, buf + i);
 				i += 2;
 
-				value = b2i(2, buf + i);
-				if(value == 0xFFFF) value = -1;
+				uint16_t value = b2i(2, buf + i);
 				i += 2;
 
-				if(caid > 0)
+				if(caid && caid != 0xFFFF && value != 0xFFFF)
 				{
+					CAIDVALUETAB_DATA d;
+					memset(&d, 0, sizeof(d));
 					d.caid = caid;
 					d.value = value;
 					caidvaluetab_add(ctab, &d);
@@ -302,19 +298,19 @@ void cc_cacheex_feature_trigger_in(struct s_client *cl, uint8_t *buf, int32_t bu
 			break;
 		// max_hop
 		case 16:
-			if(i + 6 > end)
+			if(i + 6 > end || buf[4] > INT8_MAX || buf[5] > INT8_MAX)
 			{
 				return;
 			}
 			if(cl->typ == 'c' && (cl->account->cacheex.mode == 2 || cl->account->cacheex.mode == 1) && cl->account->cacheex.allow_maxhop)
 			{
-				cl->account->cacheex.maxhop = buf[4];
-				cl->account->cacheex.maxhop_lg = buf[5];
+				cl->account->cacheex.maxhop = (int8_t)buf[4];
+				cl->account->cacheex.maxhop_lg = (int8_t)buf[5];
 			}
 			else if(cl->typ == 'p' && cl->reader->cacheex.mode == 3 && cl->reader->cacheex.allow_maxhop)
 			{
-				cl->reader->cacheex.maxhop = buf[4];
-				cl->reader->cacheex.maxhop_lg = buf[5];
+				cl->reader->cacheex.maxhop = (int8_t)buf[4];
+				cl->reader->cacheex.maxhop_lg = (int8_t)buf[5];
 			}
 			break;
 		// aio-version
@@ -753,27 +749,27 @@ void cc_cacheex_feature_trigger(struct s_client *cl, int32_t feature, uint8_t mo
 			// set payload
 			if(mode == 2)
 			{
-				if(cl->reader->cacheex.maxhop)
-					payload[i] = cl->reader->cacheex.maxhop;
+				if(cl->reader->cacheex.maxhop > 0)
+					payload[i] = (uint8_t)cl->reader->cacheex.maxhop;
 				else
 					payload[i] = 0;
 				i += 1;
 
-				if(cl->reader->cacheex.maxhop_lg)
-					payload[i] = cl->reader->cacheex.maxhop_lg;
+				if(cl->reader->cacheex.maxhop_lg > 0)
+					payload[i] = (uint8_t)cl->reader->cacheex.maxhop_lg;
 				else
 					payload[i] = 0;
 			}
 			else if(mode == 3)
 			{
-				if(cl->account->cacheex.maxhop)
-					payload[i] = cl->account->cacheex.maxhop;
+				if(cl->account->cacheex.maxhop > 0)
+					payload[i] = (uint8_t)cl->account->cacheex.maxhop;
 				else
 					payload[i] = 0;
 				i += 1;
 
-				if(cl->account->cacheex.maxhop_lg)
-					payload[i] = cl->account->cacheex.maxhop_lg;
+				if(cl->account->cacheex.maxhop_lg > 0)
+					payload[i] = (uint8_t)cl->account->cacheex.maxhop_lg;
 				else
 					payload[i] = 0;
 			}
@@ -1518,9 +1514,15 @@ void cc_cacheex_push_in(struct s_client *cl, uint8_t *buf, int32_t buflen)
 	{
 		bool filter_mismatch;
 		cacheex_filter_rdlock();
-		filter_mismatch = (cl->reader->cacheex.filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cl->reader->cacheex.filter_caidtab)) // reader cacheex_ecm_filter not matching if set
-			|| (cl->reader->cacheex.filter_caidtab.cevnum == 0 && (cl->reader->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab_aio)) // global cacheex_ecm_filter_aio not matching if set
-			|| (cl->reader->cacheex.filter_caidtab.cevnum == 0 && cfg.cacheex_filter_caidtab_aio.cevnum == 0 && cfg.cacheex_filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab)); // global cacheex_ecm_filter not matching if set
+		CECSPVALUETAB *filter = &cl->reader->cacheex.filter_caidtab;
+		if(filter->cevnum == 0)
+		{
+			if((cl->reader->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0)
+				{ filter = &cfg.cacheex_filter_caidtab_aio; }
+			else
+				{ filter = &cfg.cacheex_filter_caidtab; }
+		}
+		filter_mismatch = (filter->cevnum > 0 && !chk_csp_ctab(er, filter));
 		cacheex_filter_unlock();
 		if(filter_mismatch)
 		{
@@ -1537,9 +1539,15 @@ void cc_cacheex_push_in(struct s_client *cl, uint8_t *buf, int32_t buflen)
 	{
 		bool filter_mismatch;
 		cacheex_filter_rdlock();
-		filter_mismatch = (cl->account->cacheex.filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cl->account->cacheex.filter_caidtab)) // account cacheex_ecm_filter not matching if set
-			|| (cl->account->cacheex.filter_caidtab.cevnum == 0 && (cl->account->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab_aio)) // global cacheex_ecm_filter_aio not matching if set
-			|| (cl->account->cacheex.filter_caidtab.cevnum == 0 && cfg.cacheex_filter_caidtab_aio.cevnum == 0 && cfg.cacheex_filter_caidtab.cevnum > 0 && !chk_csp_ctab(er, &cfg.cacheex_filter_caidtab)); // global cacheex_ecm_filter not matching if set
+		CECSPVALUETAB *filter = &cl->account->cacheex.filter_caidtab;
+		if(filter->cevnum == 0)
+		{
+			if((cl->account->cacheex.feature_bitfield & 4) && cfg.cacheex_filter_caidtab_aio.cevnum > 0)
+				{ filter = &cfg.cacheex_filter_caidtab_aio; }
+			else
+				{ filter = &cfg.cacheex_filter_caidtab; }
+		}
+		filter_mismatch = (filter->cevnum > 0 && !chk_csp_ctab(er, filter));
 		cacheex_filter_unlock();
 		if(filter_mismatch)
 		{
