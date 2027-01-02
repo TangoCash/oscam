@@ -956,6 +956,7 @@ static int run_cwcycle_tests(void)
 	int32_t saved_keeptime = cfg.keepcycletime;
 	int8_t saved_sensitive = cfg.cwcycle_sensitive;
 	int8_t saved_usecwcfromce = cfg.cwcycle_usecwcfromce;
+	int8_t saved_allowbadfromffb = cfg.cwcycle_allowbadfromffb;
 	uint32_t saved_ctimeout = cfg.ctimeout;
 	uint32_t saved_ftimeout = cfg.ftimeout;
 
@@ -970,6 +971,7 @@ static int run_cwcycle_tests(void)
 	cfg.maxcyclelist = 500;
 	cfg.keepcycletime = 15;
 	cfg.cwcycle_sensitive = 4;
+	cfg.cwcycle_allowbadfromffb = 0;
 	cfg.ctimeout = CS_CLIENT_TIMEOUT;
 	cfg.ftimeout = CS_CLIENT_TIMEOUT / 2;
 
@@ -981,7 +983,39 @@ static int run_cwcycle_tests(void)
 		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
 		0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98
 	};
-	time_t base_t = time(NULL) - 120;
+	uint8_t cw3_same_cw1[16] = {
+		0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xA8,
+		0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98
+	};
+	uint8_t cw4_same_cw0[16] = {
+		0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xA8,
+		0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 0xA7, 0xB8
+	};
+	uint8_t cw5_same_cw1[16] = {
+		0x71, 0x82, 0x93, 0xA4, 0xB5, 0xC6, 0xD7, 0xE8,
+		0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 0xA7, 0xB8
+	};
+	uint8_t cw6_same_cw0[16] = {
+		0x71, 0x82, 0x93, 0xA4, 0xB5, 0xC6, 0xD7, 0xE8,
+		0x81, 0x92, 0xA3, 0xB4, 0xC5, 0xD6, 0xE7, 0xF8
+	};
+	uint8_t cw_half_cw0_only[16] = {
+		0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+	uint8_t cw_half_cw1_only[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x12
+	};
+	uint8_t cw_half_cw2_cw1_only[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98
+	};
+	uint8_t cw_bad_full[16] = {
+		0x51, 0x62, 0x73, 0x84, 0x95, 0xA6, 0xB7, 0xC8,
+		0x61, 0x72, 0x83, 0x94, 0xA5, 0xB6, 0xC7, 0xD8
+	};
+	time_t base_t = time(NULL) - 180;
 
 	/* 1. New entry with cwcycle_usecwcfromce=0 and CacheEX cycle hints -> cwc LEARN, no OK count */
 	{
@@ -1065,6 +1099,507 @@ static int run_cwcycle_tests(void)
 		}
 	}
 
+	/* 3. Unseen SID with half-zero CW (both halves) & cwcycle_usecwcfromce=1 -> cwc IGN, no entry created */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1333;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x10;
+		er.tps.time = base_t;
+
+		cfg.cwcycle_usecwcfromce = 1;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0
+			|| cl.cwcycledign != 1 || cl.cwcycledok != 0 || cl.cwcyclednok != 0)
+		{
+			test_failf("unseen SID half-zero CW0: ok=%u log='%s' ign=%d okc=%d nok=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledign, cl.cwcycledok, cl.cwcyclednok);
+			failures++;
+		}
+
+		er.ecmd5[0] = 0x11;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw1_only, E_FOUND, 10, 1);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0 || cl.cwcycledign != 2)
+		{
+			test_failf("unseen SID half-zero CW1: ok=%u log='%s' ign=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledign);
+			failures++;
+		}
+
+		/* Verify no entry was created: full CW with cwcycle_usecwcfromce=0 creates fresh LEARN entry */
+		cfg.cwcycle_usecwcfromce = 0;
+		er.ecmd5[0] = 0x12;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc LEARN") != 0 || cl.cwcycledok != 0 || cl.cwcyclednok != 0)
+		{
+			test_failf("unseen SID follow-up full CW: ok=%u log='%s' okc=%d nok=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok, cl.cwcyclednok);
+			failures++;
+		}
+	}
+
+	/* 4. Half-only channel never locks to Stage 3 and never drops */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1334;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		cfg.cwcycle_usecwcfromce = 0;
+
+		for(int i = 0; i < 6; i++)
+		{
+			uint8_t half_cw[16];
+			memset(half_cw, 0, sizeof(half_cw));
+			half_cw[0] = (uint8_t)(0xA0 + i);
+			half_cw[1] = 0x22;
+			half_cw[2] = 0x33;
+			half_cw[3] = 0x44;
+			er.ecmd5[0] = (uint8_t)(0x20 + i);
+			er.tps.time = base_t + i * 10;
+			er.cwc_msg_log[0] = '\0';
+
+			uint8_t ok = test_checkcwcycle(&cl, &er, NULL, half_cw, E_FOUND, 0, 2);
+			if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0 || cl.cwcyclednok != 0)
+			{
+				test_failf("half-only channel iter %d: ok=%u log='%s' nok=%d",
+						   i, ok, er.cwc_msg_log, cl.cwcyclednok);
+				failures++;
+				break;
+			}
+		}
+	}
+
+	/* 5. Learning Stages 0/1/2 ignore half-zero CWs without poisoning progression to Stage 3 */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1335;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		cfg.cwcycle_usecwcfromce = 0;
+
+		/* Leading half-zero CW before first full CW must NOT create a Stage 0 entry (else Stage 3 locks one step early) */
+		er.ecmd5[0] = 0x2F;
+		er.tps.time = base_t - 10;
+		er.cwc_msg_log[0] = '\0';
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0)
+		{
+			test_failf("learning stage leading half-zero: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		uint8_t *learn_cws[5] = { cw1, cw2_same_cw0, cw3_same_cw1, cw4_same_cw0, cw5_same_cw1 };
+		for(int i = 0; i < 5; i++)
+		{
+			/* Feed full CW to advance learning: new(0)->0(ct=10)->1->2->3 */
+			er.ecmd5[0] = (uint8_t)(0x30 + i * 2);
+			er.tps.time = base_t + i * 10;
+			er.cwc_msg_log[0] = '\0';
+			ok = test_checkcwcycle(&cl, &er, NULL, learn_cws[i], E_FOUND, 0, 2);
+			if(!ok || strcmp(er.cwc_msg_log, "cwc LEARN") != 0)
+			{
+				test_failf("learning stage step %d full CW: ok=%u log='%s'", i, ok, er.cwc_msg_log);
+				failures++;
+			}
+
+			/* While in Stages 0, 1, 2 (steps 0..3), interleave half-zero CWs with CE hints -> must be cwc IGN */
+			if(i < 4)
+			{
+				uint8_t *hz = (i % 2 == 0) ? cw_half_cw0_only : cw_half_cw1_only;
+				cfg.cwcycle_usecwcfromce = 1;
+				er.ecmd5[0] = (uint8_t)(0x31 + i * 2);
+				er.tps.time = base_t + i * 10 + 5;
+				er.cwc_msg_log[0] = '\0';
+				ok = test_checkcwcycle(&cl, &er, NULL, hz, E_FOUND, 10, (uint8_t)(i % 2));
+				cfg.cwcycle_usecwcfromce = 0;
+				if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0)
+				{
+					test_failf("learning stage step %d half-zero: ok=%u log='%s'", i, ok, er.cwc_msg_log);
+					failures++;
+				}
+			}
+		}
+
+		/* Step 4 reached Stage 3 (stored cw5_same_cw1, nextcyclecw=0). Next valid CW cw6_same_cw0 -> cwc OK */
+		er.ecmd5[0] = 0x3F;
+		er.tps.time = base_t + 50;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw6_same_cw0, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0 || cl.cwcycledok != 1)
+		{
+			test_failf("learning stage reached Stage 3 verification: ok=%u log='%s' okc=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok);
+			failures++;
+		}
+	}
+
+	/* 6. Active Stage 3 rejects half-zero CWs for both nextcyclecw=0 and nextcyclecw=1 without poisoning */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1336;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x40;
+		er.tps.time = base_t;
+
+		/* Seed active Stage 3 with cw1, nextcyclecw=0 (CW0 must match, CW1 must cycle) */
+		cfg.cwcycle_usecwcfromce = 1;
+		cfg.onbadcycle = 1;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK(CE)") != 0)
+		{
+			test_failf("stage 3 seed for half-zero test: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Half-zero matching CW0 with zero CW1 must be rejected as cwc NOK */
+		cfg.cwcycle_usecwcfromce = 0;
+		er.ecmd5[0] = 0x41;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(ok || strcmp(er.cwc_msg_log, "cwc NOK") != 0 || cl.cwcyclednok != 1)
+		{
+			test_failf("stage 3 nextcyclecw=0 half-zero CW0: ok=%u log='%s' nok=%d",
+					   ok, er.cwc_msg_log, cl.cwcyclednok);
+			failures++;
+		}
+
+		/* Valid full CW for the same ECM (ecmd5=0x41) must still pass as cwc OK (entry not poisoned) */
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw2_same_cw0, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0 || cl.cwcycledok != 2)
+		{
+			test_failf("stage 3 follow-up valid CW (same ECM): ok=%u log='%s' okc=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok);
+			failures++;
+		}
+
+		/* Now stored cw2_same_cw0 with nextcyclecw=1 (CW1 must match, CW0 must cycle) */
+		/* Half-zero matching CW1 with zero CW0 must be rejected as cwc NOK */
+		er.ecmd5[0] = 0x42;
+		er.tps.time = base_t + 20;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw2_cw1_only, E_FOUND, 0, 2);
+		if(ok || strcmp(er.cwc_msg_log, "cwc NOK") != 0 || cl.cwcyclednok != 2)
+		{
+			test_failf("stage 3 nextcyclecw=1 half-zero CW1: ok=%u log='%s' nok=%d",
+					   ok, er.cwc_msg_log, cl.cwcyclednok);
+			failures++;
+		}
+
+		/* Valid next-cycle full CW must still pass as cwc OK */
+		er.ecmd5[0] = 0x43;
+		er.tps.time = base_t + 20;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw3_same_cw1, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0 || cl.cwcycledok != 3)
+		{
+			test_failf("stage 3 follow-up valid CW (next cycle): ok=%u log='%s' okc=%d",
+					   ok, er.cwc_msg_log, cl.cwcycledok);
+			failures++;
+		}
+	}
+
+	/* 7. Active Stage 3 bypass guards (CE hints, fixed fallback), onbad=0, and NOK(old) */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		struct s_reader fbrdr;
+		struct s_ecm_answer ea;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&fbrdr, 0, sizeof(fbrdr));
+		memset(&ea, 0, sizeof(ea));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+		snprintf(fbrdr.label, sizeof(fbrdr.label), "cwc_ffb_rdr");
+		fbrdr.fallback = 1;
+		ea.reader = &fbrdr;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1337;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x50;
+		er.tps.time = base_t;
+		er.matching_rdr = &ea;
+
+		/* Seed active Stage 3 */
+		cfg.cwcycle_usecwcfromce = 1;
+		cfg.cwcycle_allowbadfromffb = 1;
+		cfg.onbadcycle = 1;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK(CE)") != 0)
+		{
+			test_failf("stage 3 bypass-guard seed: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7a. cwcycle_usecwcfromce=1 with half-zero CW + CE hints -> must NOT bypass, returns cwc NOK */
+		er.ecmd5[0] = 0x51;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 10, 1);
+		if(ok || strcmp(er.cwc_msg_log, "cwc NOK") != 0)
+		{
+			test_failf("stage 3 half-zero with CE hints: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7b. cwcycle_allowbadfromffb=1 with half-zero CW from fixed FB -> must NOT bypass/store, returns cwc NOK */
+		er.ecmd5[0] = 0x52;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, &fbrdr, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(ok || strcmp(er.cwc_msg_log, "cwc NOK") != 0)
+		{
+			test_failf("stage 3 half-zero from fixed FB: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7c. cwcycle_onbad=0 with half-zero CW (fresh ECM) -> logged cwc NOK, allowed, entry unpoisoned */
+		cfg.onbadcycle = 0;
+		er.ecmd5[0] = 0x53;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc NOK") != 0)
+		{
+			test_failf("stage 3 half-zero onbad=0: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7d. Duplicate/old ECM (ecmd5=0x50 from seed) with half-zero CW -> cwc NOK(old), dropped even when onbad=0 */
+		er.ecmd5[0] = 0x50;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(ok || strcmp(er.cwc_msg_log, "cwc NOK(old)") != 0)
+		{
+			test_failf("stage 3 half-zero duplicate ECM NOK(old): ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7e. Entry is still unpoisoned -> valid full CW passes as cwc OK */
+		cfg.onbadcycle = 1;
+		cfg.cwcycle_usecwcfromce = 0;
+		er.ecmd5[0] = 0x54;
+		er.tps.time = base_t + 10;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw2_same_cw0, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0)
+		{
+			test_failf("stage 3 after bypass/onbad/old checks valid CW: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* 7f. Sanity check: fixed FB fixture still allows full bad CW when cwcycle_allowbadfromffb=1 */
+		er.ecmd5[0] = 0x55;
+		er.tps.time = base_t + 20;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, &fbrdr, cw_bad_full, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc NOK but IGN (fixed FB)") != 0)
+		{
+			test_failf("stage 3 full bad CW from fixed FB: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+		cfg.cwcycle_allowbadfromffb = 0;
+	}
+
+	/* 8. Expired Stage 3 and Stage 4 ignore half-zero CWs without corrupting recovery */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1338;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x60;
+		er.tps.time = base_t;
+
+		cfg.cwcycle_usecwcfromce = 1;
+		cfg.keepcycletime = 15;
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 10, 0);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK(CE)") != 0)
+		{
+			test_failf("expired stage 3 seed: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Past cycletime*2 - 1 (=19): expired Stage 3 must ignore half-zero CW */
+		cfg.cwcycle_usecwcfromce = 0;
+		er.ecmd5[0] = 0x61;
+		er.tps.time = base_t + 25;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0)
+		{
+			test_failf("expired stage 3 half-zero: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Full CW transitions expired Stage 3 -> Stage 4 (cwc IGN) and stores cw1
+		 * (+28 stays within the 4s window of a false Stage 3 lock if +25 had poisoned it) */
+		er.ecmd5[0] = 0x62;
+		er.tps.time = base_t + 28;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0)
+		{
+			test_failf("expired stage 3 -> stage 4 transition: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Half-zero CW in Stage 4 (past locktime) must return cwc IGN and leave Stage 4 untouched */
+		er.ecmd5[0] = 0x63;
+		er.tps.time = base_t + 40;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw_half_cw0_only, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc IGN") != 0)
+		{
+			test_failf("stage 4 half-zero: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Full CW sharing CW0 with cw1 recovers Stage 4 -> Stage 3 (cwc LEARN, nextcyclecw=1) */
+		er.ecmd5[0] = 0x64;
+		er.tps.time = base_t + 40;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw2_same_cw0, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc LEARN") != 0)
+		{
+			test_failf("stage 4 -> stage 3 recovery: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Next cycled full CW confirms Stage 3 is active again */
+		er.ecmd5[0] = 0x65;
+		er.tps.time = base_t + 50;
+		er.cwc_msg_log[0] = '\0';
+		ok = test_checkcwcycle(&cl, &er, NULL, cw3_same_cw1, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc OK") != 0)
+		{
+			test_failf("stage 3 after stage 4 recovery: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+	}
+
+	/* 9. need_new_entry must not double-unlock cwcycle_lock (preserving concurrent reader locks) */
+	{
+		struct s_auth acc;
+		struct s_client cl;
+		ECM_REQUEST er;
+		memset(&acc, 0, sizeof(acc));
+		memset(&cl, 0, sizeof(cl));
+		memset(&er, 0, sizeof(er));
+		snprintf(acc.usr, sizeof(acc.usr), "cwc_test_user");
+		cl.typ = 'c';
+		cl.account = &acc;
+
+		er.caid = 0x0D98;
+		er.prid = 0x000004;
+		er.srvid = 0x1339;
+		er.ecm[0] = 0x80;
+		er.ecmlen = 0x80;
+		er.ecmd5[0] = 0x70;
+		er.tps.time = base_t;
+
+		/* Hold a simulated concurrent readlock; maxcyclelist=-1 skips writelock insertion */
+		cfg.maxcyclelist = -1;
+		cs_readlock(__func__, &cwcycle_lock);
+
+		uint8_t ok = test_checkcwcycle(&cl, &er, NULL, cw1, E_FOUND, 0, 2);
+		if(!ok || strcmp(er.cwc_msg_log, "cwc LEARN") != 0)
+		{
+			test_failf("need_new_entry readlock balance call: ok=%u log='%s'", ok, er.cwc_msg_log);
+			failures++;
+		}
+
+		/* Concurrent reader still holds cwcycle_lock, so try_writelock must fail (return 1) */
+		if(cs_try_writelock(__func__, &cwcycle_lock) == 0)
+		{
+			cs_writeunlock(__func__, &cwcycle_lock);
+			test_failf("need_new_entry double-unlocked cwcycle_lock while another reader held it");
+			failures++;
+		}
+
+		cs_readunlock(__func__, &cwcycle_lock);
+		cfg.maxcyclelist = 500;
+
+		/* After releasing our readlock, cwcycle_lock must be completely free */
+		if(cs_try_writelock(__func__, &cwcycle_lock) != 0)
+		{
+			test_failf("cwcycle_lock still held after releasing concurrent readlock");
+			failures++;
+		}
+		else
+		{
+			cs_writeunlock(__func__, &cwcycle_lock);
+		}
+	}
+
 	cfg.keepcycletime = 0;
 	cleanupcwcycle();
 	caidtab_clear(&cfg.cwcycle_check_caidtab);
@@ -1076,6 +1611,7 @@ static int run_cwcycle_tests(void)
 	cfg.keepcycletime = saved_keeptime;
 	cfg.cwcycle_sensitive = saved_sensitive;
 	cfg.cwcycle_usecwcfromce = saved_usecwcfromce;
+	cfg.cwcycle_allowbadfromffb = saved_allowbadfromffb;
 	cfg.ctimeout = saved_ctimeout;
 	cfg.ftimeout = saved_ftimeout;
 	cs_lock_destroy(__func__, &cwcycle_lock);

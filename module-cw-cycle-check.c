@@ -186,6 +186,12 @@ void cleanupcwcycle(void)
 		{ cs_log_dbg(D_CWC, "cyclecheck [Cleanup] list new size: %d (realsize: %d)", cw_cc_list_size, count); }
 }
 
+static bool is_active_stage3(const struct s_cw_cycle_check *cwc, time_t now)
+{
+	return cwc->stage == 3 && cwc->nextcyclecw < 2 &&
+		   now - cwc->time < cwc->cycletime * 2 - cwc->dyncycletime - 1;
+}
+
 static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uint8_t *cw , char *reader, uint8_t cycletime_fr, uint8_t next_cw_cycle_fr)
 {
 
@@ -213,6 +219,8 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 	if(!checkvalidCW(er))
 	{ return 3; } //cwc ign
 
+	bool is_half_zero = (!checkCWpart(cw, 0) || !checkCWpart(cw, 1));
+
 	//read lock
 	cs_readlock(__func__, &cwcycle_lock);
 	bool readlocked = true;
@@ -232,6 +240,14 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 
 		}
 		need_new_entry = 0; // we got a entry for caid/prov/sid so we dont need new one
+
+		if(is_half_zero && !is_active_stage3(currentnode, now))
+		{
+			cs_log_dbg(D_CWC, "cyclecheck [Half CW in Learning/Expired Stage] Client: %s EA: %s Stage: %i from Reader: %s -> ignore", user, er_ecmf, currentnode->stage, reader);
+			ret = 3;
+			upd_entry = 0;
+			break;
+		}
 
 #ifdef WITH_DEBUG
 		if(cs_dblevel & D_CWC)
@@ -262,7 +278,7 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 #endif
 
 // Cycletime over Cacheex
-			if (cfg.cwcycle_usecwcfromce)
+			if (cfg.cwcycle_usecwcfromce && !is_half_zero)
 			{
 				if(cycletime_fr > 0 && next_cw_cycle_fr < 2)
 				{
@@ -290,7 +306,7 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 				}
 			}
 //
-			if(cwc->stage == 3 && cwc->nextcyclecw < 2 && now - cwc->time < cwc->cycletime * 2 - cwc->dyncycletime - 1)    // Check for Cycle no need to check Entries others like stage 3
+			if(is_active_stage3(cwc, now))    // Check for Cycle no need to check Entries others like stage 3
 			{
 				/*for (k=0; k<15; k++) { // debug md5
 				            cs_log_dbg(D_CWC, "cyclecheck [checksumlist[%i]]: ecm_md5: %s csp-hash: %d Entry: %i", k, cs_hexdump(0, cwc->ecm_md5[k].md5, 16, ecm_md5, sizeof(ecm_md5)), cwc->ecm_md5[k].csp_hash, cwc->cwc_hist_entry);
@@ -314,7 +330,11 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 						break;
 					}
 
-					if(cwc->nextcyclecw == 0)    //CW0 must Cycle
+					if(is_half_zero)
+					{
+						cycleok = -2;
+					}
+					else if(cwc->nextcyclecw == 0)    //CW0 must Cycle
 					{
 						for(i = 0; i < 8; i++)
 						{
@@ -409,7 +429,7 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 					cs_log_dbg(D_CWC, "cyclecheck [Dump CheckedCW] Client: %s EA: %s CW: %s Time: %" PRId64 " Timediff: %" PRId64, user, er_ecmf, cwstr, (int64_t)now, (int64_t)now - cwc->time);
 					ret = 1; // bad cycle
 					upd_entry = 0;
-					if(cfg.cwcycle_allowbadfromffb)
+					if(!is_half_zero && cfg.cwcycle_allowbadfromffb)
 					{
 						if(chk_is_pos_fallback(er, reader))
 								{
@@ -588,9 +608,13 @@ static int32_t checkcwcycle_int(ECM_REQUEST *er, char *er_ecmf , char *user, uin
 		cs_readunlock(__func__, &cwcycle_lock);
 	}
 
-	if(need_new_entry)
+	if(need_new_entry && is_half_zero)
 	{
-		cs_readunlock(__func__, &cwcycle_lock);
+		cs_log_dbg(D_CWC, "cyclecheck [Half CW for New Entry] Client: %s EA: %s from Reader: %s -> ignore", user, er_ecmf, reader);
+		ret = 3;
+	}
+	else if(need_new_entry)
+	{
 		if(cw_cc_list_size <= mcl)    //only add when we have space
 		{
 			struct s_cw_cycle_check *new = NULL;
